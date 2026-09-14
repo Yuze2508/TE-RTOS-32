@@ -333,7 +333,7 @@ flowchart TD
     style P2 fill:#e3f2fd,stroke:#1e88e5,stroke-width:2px
     style P1 fill:#e8f5e9,stroke:#43a047,stroke-width:2px
     style P0 fill:#f5f5f5,stroke:#9e9e9e,stroke-width:2px
-
+```
 
 - 数值越大优先级越高
 - 0 级保留给主上下文，用户线程优先级范围：1 ~ (PRIO_LEVELS - 1)
