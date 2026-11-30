@@ -13,7 +13,7 @@
  */
 #include "te_32r_internal.h"
 
-/** @brief 肇事线程 TCB；NULL = 主上下文或不可指认 / Faulting thread TCB; NULL if unidentifiable */
+/** @brief 肇事线程 TCB；NULL = ISR 栈溢出（无法指认线程）/ Faulting thread TCB; NULL if ISR stack overflow */
 void * volatile th_stack_fault = NULL;
 
 /** @brief 事故检测点：1=L1 2=L2 3=L3 / Fault detection site: 1=L1 2=L2 3=L3 */

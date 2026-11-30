@@ -238,6 +238,18 @@ typedef struct {
      * @param cfg  用户配置 / User configuration
      * @return OK / ERR_PARAM / ERR_MULTIPLE_REGISTRATION / ERR_QUEUE_BOUND
      * @note 任何上下文可调（含 ISR）/ Callable from any context including ISR
+     * @warning 线程入口必须是死循环，禁止 return。
+     *          若 return，内核先关中断、记录 trap_hit、调用
+     *          te_32r_thread_return_hook()，随后停机。
+     *          注意：此处次序为"关中断优先"，与栈溢出事故
+     *          （记录→钩子→关中断）刻意相反——本路径运行于线程模式，
+     *          不先关中断会被更高优先级线程抢占，导致停机失败。
+     *          / Thread entry must never return. On return, the kernel disables
+     *          interrupts first, records trap_hit, calls
+     *          te_32r_thread_return_hook(), then halts.
+     *          Note: the order here is "IRQ off first", deliberately opposite
+     *          to the stack fault path (record→hook→IRQ off), because this
+     *          path runs in thread mode and would otherwise be preempted.
      */
     TE_32R_state_t (*create)(TE_32R_Thread_t *t, const TE_32R_Config_t *cfg);
 
@@ -517,7 +529,7 @@ void TE_32R_Init(void);
  * 金丝深度 = TE_32R_GUARD_WORDS，编译期常数 / Canary depth = TE_32R_GUARD_WORDS, compile-time constant
  * ====================================================================== */
 
-/** @brief 肇事线程 TCB；NULL = 主上下文或不可指认 / Faulting thread TCB; NULL if main context or unidentifiable */
+/** @brief 肇事线程 TCB；NULL = ISR 栈溢出（无法指认线程）/ Faulting thread TCB; NULL if ISR stack overflow */
 extern void * volatile th_stack_fault;
 
 /** @brief 事故检测点：1=L1 边界检查 2=L2 金丝 3=L3 ISR 栈金丝
@@ -526,5 +538,14 @@ extern uint32_t volatile th_stack_fault_site;
 
 /** @brief 栈溢出事故用户钩子（weak 默认空实现）/ Stack overflow fault user hook (weak default is empty) */
 extern void te_32r_stack_fault_hook(void);
+
+/** @brief 线程体非法返回钩子（weak 默认空实现）
+ *  Thread-return hook (weak default empty)
+ *  @note 调用时中断已关闭、系统随即停机；钩子内须用轮询方式输出，
+ *        禁止改变中断状态、禁止调用内核 API，且必须返回。
+ *        / Called with IRQs already disabled right before halt; use polling
+ *        output inside. Do not touch interrupt state, do not call kernel APIs,
+ *        and always return. */
+extern void te_32r_thread_return_hook(void);
 
 #endif /* __TE_32R_H__ */

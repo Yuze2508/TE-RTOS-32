@@ -60,14 +60,19 @@ struct te_32r_psc te_32r_psc = { NULL, NULL, 0u, 0u, 0u };
  * 线程层核心 / Thread layer core
  * ==========================================================================*/
 
-/** @brief 线程体非法返回兜底 / Thread body illegal return trap (dead-loop) */
+/** @brief 线程体非法返回兜底：关中断 → 记录 → 钩子 → 停机
+ *  Thread body illegal return trap: disable IRQ → record → hook → halt */
 static void _thread_trap(void)
 {
-    TE_32R_ENTER_CRITICAL();
+    port_critical_disable();              /* 先关中断：此后不可能被任何线程抢占 / Disable IRQ first: no preemption */
     th.trap_hit++;
-    TE_32R_EXIT_CRITICAL();
+    te_32r_thread_return_hook();
     for (;;) { }
 }
+
+/** @brief 线程体非法返回用户钩子（weak 默认空实现）
+ *  Thread-return user hook (weak default is empty) */
+PORT_WEAK void te_32r_thread_return_hook(void) { }
 
 /**
  * @brief 线程挂入优先级就绪链尾 / Enqueue thread to tail of priority ready list

@@ -545,7 +545,9 @@ uint32_t te_32r_isr_stack[TE_32R_ISR_STACK_WORDS] PORT_ALIGNED(8);
 | L2 | 金丝校验 | 调用 `te32r.stack_used()` 时 | 栈底 4 字被踩（值 ≠ 0xC0DECAFE）→ 溢出 |
 | L3 | ISR 栈金丝 | 调用 `te_32r_check_isr_guard()` 时 | ISR 栈底金丝被踩 → 溢出 |
 
-事故入口行为：关中断 → 调用用户钩子 → 死循环（永不返回）。
+事故入口行为：记录现场 → 调用用户钩子（中断仍开）→ 关中断 → 死循环（永不返回）。
+
+> 与线程体返回兜底（`_thread_trap`）次序**相反**：后者运行在线程模式，必须先关中断。
 
 用户钩子 `te_32r_stack_fault_hook()` 遵守**三禁一许**：
 - **禁**自行改变中断状态

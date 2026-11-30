@@ -96,8 +96,8 @@ void port_systick_init(uint32_t hz)
  * 栈帧布局（高地址 → 低地址）/ Stack frame layout (high → low):
  *   xPSR = 0x01000000 (Thumb 位) / Thumb bit
  *   PC   = entry | 1 (保 Thumb 状态) / ensure Thumb state
- *   LR   = trap | 1 (兜底返回：线程体不该返回，返回则进死循环)
- *          / trap: if thread returns, enters dead-loop (debugger catches it)
+ *   LR   = trap | 1 (兜底返回：线程体不该返回，返回则进 _thread_trap → 关中断停机)
+ *          / trap: if thread returns, enters _thread_trap → disable IRQ then halt
  *   R12, R3-R0 = 0  (硬件异常帧 / hardware exception frame)
  *   R11-R4 = 0      (callee-saved 帧 / callee-saved frame)
  *
