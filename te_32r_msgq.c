@@ -7,6 +7,8 @@
  */
 #include "te_32r_internal.h"
 
+#if TE_32R_USE_MSGQ
+
 /** @brief 复位消息队列 / Reset message queue */
 void te_32r_msgq_reset(TE_32R_Queue_t *q)
 {
@@ -56,3 +58,5 @@ uint8_t te_32r_msgq_dequeue(TE_32R_Queue_t *q, void *data, uint16_t *len)
     q->count--;
     return 1u;
 }
+
+#endif /* TE_32R_USE_MSGQ */

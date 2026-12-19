@@ -20,7 +20,9 @@ extern void te_32r_on_idle(void);
 extern void te_32r_on_tick(void);
 #endif
 
+#if TE_32R_USE_TIMER
 static void _timer_tick(void);
+#endif
 
 /* ============================================================================
  * 私有数据 / Private data
@@ -109,12 +111,16 @@ static TE_32R_Thread_t *_th_ready_dequeue(uint8_t p)
  * @param t    线程 / Thread
  * @note 调用者必须已持有临界区 / Caller must hold critical section
  */
+#if TE_32R_USE_SEM
 static void _sem_wait_remove(TE_32R_Sem_t *sem, TE_32R_Thread_t *t)
 {
     te_32r_list_remove(&sem->wait, &t->event_node);
 }
+#endif /* TE_32R_USE_SEM */
 
+#if TE_32R_USE_MUTEX
 static void _mutex_recalc_boost(TE_32R_Thread_t *t);
+#endif
 
 /**
  * @brief 延时链扫描：到期线程搬到就绪链 / Delayed list scan: move expired threads to ready
@@ -127,6 +133,7 @@ static void _mutex_recalc_boost(TE_32R_Thread_t *t);
  */
 static void _delayed_wake(void)
 {
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     {
         te_32r_list_node_t *node = th.delayed.head;
@@ -135,21 +142,26 @@ static void _delayed_wake(void)
             if (TICK_TIMEOUT(te_32r_data.tick, t->wake_tick)) {
                 te_32r_list_node_t *next_node = node->next;
                 te_32r_list_remove(&th.delayed, node);
+#if TE_32R_USE_SEM
                 if (t->state == TH_ST_WAIT_SEM_TIMEOUT) {
-                    TE_32R_Sem_t *sem = (TE_32R_Sem_t *)t->wait_obj;
-                    _sem_wait_remove(sem, t);
-                } else if (t->state == TH_ST_WAIT_MUTEX_TIMEOUT) {
+                    _sem_wait_remove((TE_32R_Sem_t *)t->wait_obj, t);
+                }
+#endif
+#if TE_32R_USE_MUTEX
+                if (t->state == TH_ST_WAIT_MUTEX_TIMEOUT) {
                     TE_32R_Mutex_t *mutex = (TE_32R_Mutex_t *)t->wait_obj;
                     te_32r_list_remove(&mutex->wait, &t->event_node);
                     if (mutex->owner != NULL) {
                         _mutex_recalc_boost(mutex->owner);
                     }
-                } else if (t->state == TH_ST_WAIT_EVENT_TIMEOUT) {
+                }
+#endif
+#if TE_32R_USE_EVENT
+                if (t->state == TH_ST_WAIT_EVENT_TIMEOUT) {
                     TE_32R_Event_t *evt = (TE_32R_Event_t *)t->wait_obj;
                     te_32r_list_remove(&evt->wait, &t->event_node);
-                } else if (t->state == TH_ST_WAIT_NOTIFY_TIMEOUT) {
-                    /* 通知无等待链 / Notification has no wait list */
                 }
+#endif
                 t->wait_obj = NULL;
                 t->state = TH_ST_READY;
                 _th_ready_enqueue(t);
@@ -218,11 +230,14 @@ void te_32r_schedule(void)
 
     _delayed_wake();
 
+#if TE_32R_GUARD_LEVEL >= 3u
     /* L3：ISR 栈金丝校验 / L3: ISR stack canary check (outside critical section) */
     if (!te_32r_check_isr_guard()) {
         _stack_fault(NULL, 3u);
     }
+#endif
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if ((prev != NULL) && (prev->state == TH_ST_RUNNING)) {
         next = _th_ready_front();
@@ -249,11 +264,13 @@ void te_32r_schedule(void)
         next = _th_ready_front();
     }
     if (next != NULL) {
+#if TE_32R_GUARD_LEVEL >= 2u
         /* L2：线程栈金丝校验 / L2: thread stack canary check (inside critical section) */
         if (!te_32r_check_thread_guard(next)) {
             TE_32R_EXIT_CRITICAL();
             _stack_fault((void *)next, 2u);
         }
+#endif
         next = _th_ready_dequeue(next->boost_prio);
         next->state = TH_ST_RUNNING;
 #if TE_32R_THREAD_TIME_SLICE != 0
@@ -283,7 +300,9 @@ static void _tick(void)
 {
     if (!te_32r_data.started) return;
     te_32r_data.tick++;
+#if TE_32R_USE_TIMER
     _timer_tick();
+#endif
 #if TE_32R_TICK_HOOK
     te_32r_on_tick();
 #endif
@@ -299,6 +318,7 @@ static void _tick(void)
 static uint64_t _tick_get(void)
 {
     uint64_t val;
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     val = te_32r_data.tick;
     TE_32R_EXIT_CRITICAL();
@@ -313,6 +333,7 @@ static uint64_t _tick_get(void)
 static uint64_t _next_wake(void)
 {
     uint64_t val;
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (th.delayed.head != NULL) {
         val = th.delayed.head->owner->wake_tick;
@@ -351,24 +372,33 @@ static TE_32R_state_t _create(TE_32R_Thread_t *t, const TE_32R_Config_t *cfg)
     }
     if (cfg->stack_words < TE_32R_THREAD_MIN_STACK_WORDS) return ERR_PARAM;
 
+#if (TE_32R_GUARD_LEVEL >= 2u) || (TE_32R_USE_STACK_WATER)
     te_32r_paint_guard(cfg->stack, cfg->stack_words);
+#endif
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (t->state != TH_ST_DORMANT) {
         TE_32R_EXIT_CRITICAL();
         return ERR_MULTIPLE_REGISTRATION;
     }
+#if TE_32R_USE_MSGQ
     if (cfg->queue != NULL) {
         if (cfg->queue->bound_owner != NULL && cfg->queue->bound_owner != (void *)t) {
             TE_32R_EXIT_CRITICAL();
             return ERR_QUEUE_BOUND;
         }
     }
+#endif
     t->entry       = cfg->entry;
     t->stack       = cfg->stack;
     t->stack_words = cfg->stack_words;
     t->prio        = cfg->prio;
+#if TE_32R_USE_MSGQ
     t->queue       = cfg->queue;
+#else
+    t->queue       = NULL;
+#endif
     t->wake_tick   = 0u;
     t->wait_obj   = NULL;
     t->slice_end   = 0u;
@@ -380,10 +410,12 @@ static TE_32R_state_t _create(TE_32R_Thread_t *t, const TE_32R_Config_t *cfg)
     t->held_head   = NULL;
     t->wait_flags  = 0u;
     t->notify      = 0u;
+#if TE_32R_USE_MSGQ
     if (cfg->queue != NULL) {
         te_32r_msgq_reset(t->queue);
         t->queue->bound_owner = (void *)t;
     }
+#endif
     t->sp = port_thread_stack_init(t->entry, _thread_trap, t->stack, t->stack_words);
     t->state = TH_ST_READY;
     _th_ready_enqueue(t);
@@ -408,6 +440,7 @@ static TE_32R_state_t _delay(uint32_t ticks)
     if (t == NULL) return ERR_CONTEXT;
     if (ticks == 0u) return OK;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     t->wake_tick = te_32r_data.tick + ticks;
     t->state = TH_ST_DELAYED;
@@ -431,12 +464,14 @@ static TE_32R_state_t _delay_until(uint64_t abs_tick)
 
     {
         uint64_t now;
+        TE_32R_CRITICAL_VAR;
         TE_32R_ENTER_CRITICAL();
         now = te_32r_data.tick;
         TE_32R_EXIT_CRITICAL();
         if (now >= abs_tick) return OK;
     }
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     t->wake_tick = abs_tick;
     t->state = TH_ST_DELAYED;
@@ -457,6 +492,7 @@ static TE_32R_state_t _yield(void)
     TE_32R_Thread_t *t = (TE_32R_Thread_t *)th_current;
     if (t == NULL) return ERR_CONTEXT;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     t->state = TH_ST_READY;
     _th_ready_enqueue(t);
@@ -479,12 +515,17 @@ static TE_32R_Thread_t *_self(void)
  */
 static uint16_t _stack_used(TE_32R_Thread_t *t)
 {
+#if TE_32R_USE_STACK_WATER
     uint16_t i = TE_32R_GUARD_WORDS;
     if (t == NULL || t->state == TH_ST_DORMANT) return 0u;
     while (i < t->stack_words && t->stack[i] == TE_32R_WATER_MAGIC) {
         i++;
     }
     return (uint16_t)(t->stack_words - i);
+#else
+    (void)t;
+    return 0u;
+#endif
 }
 
 /** @brief 已创建线程总数 / Total created thread count */
@@ -493,6 +534,7 @@ static uint8_t _count(void)
     return th.count;
 }
 
+#if TE_32R_USE_MSGQ
 /**
  * @brief 发消息到目标线程的绑定队列 / Send message to target's bound queue
  * @param target  目标线程 / Target thread
@@ -515,6 +557,7 @@ static TE_32R_state_t _queue_send(TE_32R_Thread_t *target,
     if (target == NULL || data == NULL || len == 0u) return ERR_PARAM;
     if (len > TASK_MSG_DATA_SIZE) return ERR_OVERFLOW;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (target->state == TH_ST_DORMANT) {
         ret = ERR_MULTIPLE_REGISTRATION;
@@ -569,6 +612,7 @@ static TE_32R_state_t _queue_receive(void *data, uint16_t *len)
     if (t->queue == NULL) return ERR_NO_QUEUE;
 
     for (;;) {
+        TE_32R_CRITICAL_VAR;
         TE_32R_ENTER_CRITICAL();
         result = te_32r_msgq_dequeue(t->queue, data, len);
         if (result != 0u) {
@@ -607,6 +651,7 @@ static TE_32R_state_t _queue_receive_to(void *data, uint16_t *len,
 
     for (;;) {
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             result = te_32r_msgq_dequeue(t->queue, data, len);
             if (result != 0u) {
@@ -628,6 +673,7 @@ static TE_32R_state_t _queue_receive_to(void *data, uint16_t *len,
         port_request_dispatch();
 
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             result = te_32r_msgq_dequeue(t->queue, data, len);
             TE_32R_EXIT_CRITICAL();
@@ -641,6 +687,9 @@ static TE_32R_state_t _queue_receive_to(void *data, uint16_t *len,
     }
 }
 
+#endif /* TE_32R_USE_MSGQ */
+
+#if TE_32R_USE_SEM
 /* ============================================================================
  * 信号量 API / Semaphore API
  * ==========================================================================*/
@@ -687,6 +736,7 @@ static TE_32R_state_t _sem_wait(TE_32R_Sem_t *sem)
     if (sem == NULL) return ERR_PARAM;
 
     for (;;) {
+        TE_32R_CRITICAL_VAR;
         TE_32R_ENTER_CRITICAL();
         if (sem->count > 0u) {
             sem->count--;
@@ -717,6 +767,7 @@ static TE_32R_state_t _sem_wait_to(TE_32R_Sem_t *sem, uint32_t ticks)
 
     for (;;) {
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (sem->count > 0u) {
                 sem->count--;
@@ -740,6 +791,7 @@ static TE_32R_state_t _sem_wait_to(TE_32R_Sem_t *sem, uint32_t ticks)
         port_request_dispatch();
 
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (sem->count > 0u) {
                 sem->count--;
@@ -769,6 +821,7 @@ static TE_32R_state_t _sem_post(TE_32R_Sem_t *sem)
 
     if (sem == NULL) return ERR_PARAM;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (sem->count < 0xFFFFu)
     {
@@ -788,6 +841,9 @@ static TE_32R_state_t _sem_post(TE_32R_Sem_t *sem)
     return OK;
 }
 
+#endif /* TE_32R_USE_SEM */
+
+#if TE_32R_USE_MUTEX
 /* ============================================================================
  * 互斥锁 API / Mutex API
  * ==========================================================================*/
@@ -881,6 +937,7 @@ static TE_32R_state_t _mutex_lock(TE_32R_Mutex_t *mutex)
     if (mutex == NULL) return ERR_PARAM;
 
     for (;;) {
+        TE_32R_CRITICAL_VAR;
         TE_32R_ENTER_CRITICAL();
         if (mutex->owner == NULL) {
             mutex->owner = t;
@@ -921,6 +978,7 @@ static TE_32R_state_t _mutex_lock_to(TE_32R_Mutex_t *mutex, uint32_t ticks)
 
     for (;;) {
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (mutex->owner == NULL) {
                 mutex->owner = t;
@@ -955,6 +1013,7 @@ static TE_32R_state_t _mutex_lock_to(TE_32R_Mutex_t *mutex, uint32_t ticks)
         port_request_dispatch();
 
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (mutex->owner == NULL) {
                 mutex->owner = t;
@@ -996,6 +1055,7 @@ static TE_32R_state_t _mutex_unlock(TE_32R_Mutex_t *mutex)
     if (mutex == NULL) return ERR_PARAM;
     if (mutex->owner != t) return ERR_NOT_OWNER;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     mutex->nest_count--;
     if (mutex->nest_count > 0u) {
@@ -1044,6 +1104,9 @@ static TE_32R_state_t _mutex_unlock(TE_32R_Mutex_t *mutex)
     return OK;
 }
 
+#endif /* TE_32R_USE_MUTEX */
+
+#if TE_32R_USE_EVENT
 /* ============================================================================
  * 事件标志组 / Event flags
  * ==========================================================================*/
@@ -1087,6 +1150,7 @@ static uint32_t _event_set(TE_32R_Event_t *evt, uint32_t bits)
     uint32_t clear_bits = 0u;
     uint8_t need_pend = 0u;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     prev = evt->flags;
     evt->flags |= bits;
@@ -1141,6 +1205,7 @@ static TE_32R_state_t _event_wait_to(TE_32R_Event_t *evt, uint32_t bits,
 
     for (;;) {
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (_event_match(evt->flags, bits, mode) != 0u) {
                 if ((mode & TE_32R_EVENT_CLEAR) != 0u) {
@@ -1168,6 +1233,7 @@ static TE_32R_state_t _event_wait_to(TE_32R_Event_t *evt, uint32_t bits,
         port_request_dispatch();
 
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (t->wait_obj != NULL) {
                 if ((mode & TE_32R_EVENT_CLEAR) != 0u) {
@@ -1205,6 +1271,7 @@ static TE_32R_state_t _event_wait(TE_32R_Event_t *evt, uint32_t bits, uint8_t mo
 static uint32_t _event_clear(TE_32R_Event_t *evt, uint32_t bits)
 {
     uint32_t prev;
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     prev = evt->flags;
     evt->flags &= ~bits;
@@ -1212,6 +1279,9 @@ static uint32_t _event_clear(TE_32R_Event_t *evt, uint32_t bits)
     return prev;
 }
 
+#endif /* TE_32R_USE_EVENT */
+
+#if TE_32R_USE_TIMER
 /* ============================================================================
  * 软件定时器 / Software timer
  * ==========================================================================*/
@@ -1283,6 +1353,7 @@ static TE_32R_state_t _timer_start(TE_32R_Timer_t *timer)
 {
     if (timer == NULL || timer->callback == NULL) return ERR_PARAM;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (timer->active != 0u) {
         _timer_remove(timer);
@@ -1303,6 +1374,7 @@ static TE_32R_state_t _timer_stop(TE_32R_Timer_t *timer)
 {
     if (timer == NULL) return ERR_PARAM;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (timer->active != 0u) {
         _timer_remove(timer);
@@ -1321,6 +1393,7 @@ static TE_32R_state_t _timer_reset(TE_32R_Timer_t *timer)
 {
     if (timer == NULL || timer->callback == NULL) return ERR_PARAM;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     if (timer->active != 0u) {
         _timer_remove(timer);
@@ -1358,6 +1431,9 @@ static void _timer_tick(void)
     }
 }
 
+#endif /* TE_32R_USE_TIMER */
+
+#if TE_32R_USE_NOTIFY
 /* ============================================================================
  * 线程通知 / Thread notification
  * ==========================================================================*/
@@ -1374,6 +1450,7 @@ static TE_32R_state_t _notify(TE_32R_Thread_t *target, uint32_t value)
     uint8_t need_pend = 0u;
     if (target == NULL) return ERR_PARAM;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     target->notify = value;
     target->notify_pending = 1u;
@@ -1410,6 +1487,7 @@ static TE_32R_state_t _notify_wait_to(uint32_t *value, uint32_t ticks)
 
     for (;;) {
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (t->notify_pending != 0u) {
                 *value = t->notify;
@@ -1430,6 +1508,7 @@ static TE_32R_state_t _notify_wait_to(uint32_t *value, uint32_t ticks)
         port_request_dispatch();
 
         {
+            TE_32R_CRITICAL_VAR;
             TE_32R_ENTER_CRITICAL();
             if (t->notify_pending != 0u) {
                 *value = t->notify;
@@ -1455,6 +1534,8 @@ static TE_32R_state_t _notify_wait(uint32_t *value)
     return _notify_wait_to(value, 0u);
 }
 
+#endif /* TE_32R_USE_NOTIFY */
+
 /* ============================================================================
  * 系统 API / System API
  * ==========================================================================*/
@@ -1472,18 +1553,19 @@ static void _systick_init(uint32_t hz)
 /**
  * @brief 启动调度器 / Start scheduler
  *
- * 初始化线程层 + 上下文迁移 + 启动即调度
- * / Init thread layer + context migration + immediate dispatch
+ * 初始化线程层 + 后端上下文引导 + 启动即调度
+ * / Init thread layer + backend context bootstrap + immediate dispatch
+ * @note 引导内容由后端决定，机制层只做 VAR → APPLY 两段式调用
+ *       / The bootstrap body belongs to the backend; the mechanism layer only calls VAR → APPLY
  */
 static void _start(void)
 {
-    uint32_t isr_top = (uint32_t)&te_32r_isr_stack[TE_32R_ISR_STACK_WORDS];
+    PORT_CONTEXT_BOOTSTRAP_VAR;
     uint32_t pm = port_critical_enter();
 
     te_32r_data.started = 1u;
     port_dispatch_backend_init();
-    te_32r_ctx_migrate(isr_top);
-    te_32r_psc.main_sp = port_get_psp();
+    PORT_CONTEXT_BOOTSTRAP_APPLY();
     port_critical_exit(pm);
 
     port_request_dispatch();
@@ -1494,6 +1576,7 @@ void TE_32R_Init(void)
 {
     uint8_t p;
 
+    TE_32R_CRITICAL_VAR;
     TE_32R_ENTER_CRITICAL();
     te_32r_data.tick = 0u;
     te_32r_data.started = 0u;
@@ -1513,7 +1596,9 @@ void TE_32R_Init(void)
     te_32r_psc.target_sp = 0u;
     te_32r_psc.main_sp = 0u;
 
+#if TE_32R_GUARD_LEVEL >= 3u
     te_32r_paint_isr_guard();
+#endif
 
     TE_32R_EXIT_CRITICAL();
 }
@@ -1537,32 +1622,44 @@ const TE_32R_API_t te32r = {
     .self                    = _self,
     .stack_used              = _stack_used,
     .count                   = _count,
+#if TE_32R_USE_MSGQ
     .queue_send              = _queue_send,
     .queue_receive           = _queue_receive,
     .queue_receive_to        = _queue_receive_to,
+#endif
 
+#if TE_32R_USE_SEM
     .sem_init                = te_32r_sem_init,
     .sem_wait                = _sem_wait,
     .sem_wait_to             = _sem_wait_to,
     .sem_post                = _sem_post,
+#endif
 
+#if TE_32R_USE_MUTEX
     .mutex_init              = te_32r_mutex_init,
     .mutex_lock              = _mutex_lock,
     .mutex_lock_to           = _mutex_lock_to,
     .mutex_unlock            = _mutex_unlock,
+#endif
 
+#if TE_32R_USE_EVENT
     .event_init              = _event_init,
     .event_set               = _event_set,
     .event_wait              = _event_wait,
     .event_wait_to           = _event_wait_to,
     .event_clear             = _event_clear,
+#endif
 
+#if TE_32R_USE_TIMER
     .timer_init              = _timer_init,
     .timer_start             = _timer_start,
     .timer_stop              = _timer_stop,
     .timer_reset             = _timer_reset,
+#endif
 
+#if TE_32R_USE_NOTIFY
     .notify                  = _notify,
     .notify_wait             = _notify_wait,
     .notify_wait_to          = _notify_wait_to,
+#endif
 };

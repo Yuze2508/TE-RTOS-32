@@ -26,7 +26,7 @@ struct __te_32r_thread {
     uint16_t stack_words;             /**< 栈大小（字）/ Stack size in words */
     uint8_t prio;                     /**< 固有优先级 / Inherent priority */
     uint8_t state;                    /**< 线程状态 / Thread state (ThreadState_t) */
-    uint32_t sp;                      /**< 上下文指针 / Context pointer (C r/w, asm via psc) */
+    uintptr_t sp;                     /**< 上下文指针 / Context pointer (C r/w, asm via psc) */
     uint64_t wake_tick;               /**< 绝对唤醒时刻 / Absolute wake tick */
     uint64_t slice_end;               /**< 当前量子到期时刻 / Current slice expiration */
     void *wait_obj;                   /**< 等待的对象 / Waited object (queue/sem/mutex/event, by state) */

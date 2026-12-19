@@ -21,21 +21,21 @@
 
         .section .text, "ax"
 
-@ ---- psc 通信区字段偏移（与 te_32r_port.h 宏严格一致） ----
-        .equ PSC_CURRENT_OFFS, 0       @ psc.current   当前线程 TCB
-        .equ PSC_STACK_BASE_OFFS, 4    @ psc.stack_base 当前线程栈底（L1 用）
-        .equ PSC_SAVED_SP_OFFS, 8      @ psc.saved_sp   保存的 SP（汇编写 → C 读）
-        .equ PSC_TARGET_SP_OFFS, 12    @ psc.target_sp  目标 SP（C 写 → 汇编读）
-        .equ PSC_MAIN_SP_OFFS, 16      @ psc.main_sp    主上下文 SP
+@ ---- 常量表（psc 偏移 + 压帧字数 + 边界阈值）/ Constants table ----
+@ 改 C 端的 PORT_SW_FRAME_WORDS / TE_32R_GUARD_WORDS 时本表必须同步
+@ / Sync this table when changing PORT_SW_FRAME_WORDS / TE_32R_GUARD_WORDS in C
+@ 本表与 te_32r_port_cm3_keil.s 的常量逐项一致
+@ / Constants must match te_32r_port_cm3_keil.s item by item
+        .equ    PSC_CURRENT_OFFS,   0       @ psc.current    当前线程 TCB
+        .equ    PSC_STACK_BASE_OFFS, 4      @ psc.stack_base 当前线程栈底（L1 用）
+        .equ    PSC_SAVED_SP_OFFS,  8       @ psc.saved_sp   保存的 SP（汇编写 → C 读）
+        .equ    PSC_TARGET_SP_OFFS, 12      @ psc.target_sp  目标 SP（C 写 → 汇编读）
+        .equ    PSC_MAIN_SP_OFFS,   16      @ psc.main_sp    主上下文 SP
 
-@ ---- 架构定制区：移植者只需改这一个数字 ----
-@ ★ 改此值后必须同步修改 te_32r_port_config.h 中 PORT_CALLEE_SAVED_WORDS
-        .equ CALLEE_SAVED_WORDS, 8       @ CM0:4  CM3:8  CM4+FPU:24
-
-@ ---- 自动计算区：移植者不要修改 ----
-        .equ TE_32R_GUARD_BYTES, 16      @ = TE_32R_GUARD_WORDS(4) × 4  ★ 改金丝深度后必须同步改 te_32r_port_config.h
-        .equ TE_32R_SP_LIMIT, (TE_32R_GUARD_BYTES + CALLEE_SAVED_WORDS * 4)
-                                    @ ★ C 端 TE_32R_SP_LIMIT 必须与此值一致
+        .equ    CALLEE_SAVED_WORDS, 8       @ 与 PORT_SW_FRAME_WORDS 一致；CM0:4 CM3:8 CM4+FPU:24
+        .equ    TE_32R_GUARD_BYTES, 16      @ = TE_32R_GUARD_WORDS(4) × 4
+        .equ    TE_32R_SP_LIMIT, (TE_32R_GUARD_BYTES + CALLEE_SAVED_WORDS * 4)
+                                            @ = 金丝 + 软件帧；与 C 端 TE_32R_SP_LIMIT 同式
 
 @/** 【锚点 M1】语义与 armasm 版完全相同。 */
         .thumb_func

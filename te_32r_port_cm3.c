@@ -8,8 +8,10 @@
  */
 #include "te_32r_port.h"
 
-/** @brief 中断专用栈（8 字节对齐，AAPCS 要求）/ ISR stack (8-byte aligned per AAPCS) */
-uint32_t te_32r_isr_stack[TE_32R_ISR_STACK_WORDS] PORT_ALIGNED(8);
+#if PORT_HAS_DUAL_STACK
+/** @brief 中断专用栈（按 PORT_STACK_ALIGN_BYTES 对齐）/ ISR stack (aligned per PORT_STACK_ALIGN_BYTES) */
+uint32_t te_32r_isr_stack[TE_32R_ISR_STACK_WORDS] PORT_ALIGNED(PORT_STACK_ALIGN_BYTES);
+#endif
 
 /**
  * @brief 请调度器来一趟 / Request dispatch
@@ -57,11 +59,13 @@ uint32_t port_clz(uint32_t v)
     return (uint32_t)__CLZ(v);
 }
 
+#if PORT_HAS_DUAL_STACK
 /** @brief 读进程栈指针 / Read process stack pointer (ARM PSP) */
-uint32_t port_get_psp(void)
+uintptr_t port_get_psp(void)
 {
-    return __get_PSP();
+    return (uintptr_t)__get_PSP();
 }
+#endif
 
 /**
  * @brief 调度后端初始化 / Dispatch backend init
@@ -107,11 +111,12 @@ void port_systick_init(uint32_t hz)
  * @param words  栈大小（字）/ Stack size in words
  * @return 初始 SP / Initial SP
  */
-uint32_t port_thread_stack_init(void (*entry)(void), void (*trap)(void),
-                                uint32_t *stack, uint16_t words)
+uintptr_t port_thread_stack_init(void (*entry)(void), void (*trap)(void),
+                                 uint32_t *stack, uint16_t words)
 {
     uint32_t *sp = &stack[words];
-    sp = (uint32_t *)(((uint32_t)sp) & ~7UL);   /* 8 字节对齐 / 8-byte align (AAPCS) */
+    sp = (uint32_t *)(((uintptr_t)sp) & ~(uintptr_t)(PORT_STACK_ALIGN_BYTES - 1u));
+                                /* 按后端要求对齐 / align as the backend requires */
     *--sp = 0x01000000u;                        /* xPSR：Thumb 位 / Thumb bit */
     *--sp = ((uint32_t)entry) | 1u;             /* PC */
     *--sp = ((uint32_t)trap) | 1u;              /* LR：兜底返回 / Trap return */
@@ -120,9 +125,11 @@ uint32_t port_thread_stack_init(void (*entry)(void), void (*trap)(void),
     *--sp = 0u;                                 /* R2 */
     *--sp = 0u;                                 /* R1 */
     *--sp = 0u;                                 /* R0 */
-    {   /* callee-saved 帧 / callee-saved frame */
+#if PORT_SW_FRAME_WORDS > 0u
+    {   /* 软件帧 / software frame */
         uint16_t i;
-        for (i = 0u; i < PORT_CALLEE_SAVED_WORDS; i++) { *--sp = 0u; }
+        for (i = 0u; i < PORT_SW_FRAME_WORDS; i++) { *--sp = 0u; }
     }
-    return (uint32_t)sp;
+#endif
+    return (uintptr_t)sp;
 }

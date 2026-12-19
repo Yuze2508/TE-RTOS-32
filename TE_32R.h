@@ -89,6 +89,10 @@ typedef enum {
  */
 typedef struct __te_32r_thread TE_32R_Thread_t;
 typedef struct __te_32r_mutex  TE_32R_Mutex_t;
+typedef struct __te_32r_queue  TE_32R_Queue_t;
+typedef struct __te_32r_sem    TE_32R_Sem_t;
+typedef struct __te_32r_event  TE_32R_Event_t;
+typedef struct __te_32r_timer  TE_32R_Timer_t;
 
 /**
  * @brief TCB 大小（字数）/ TCB size in words
@@ -121,14 +125,16 @@ typedef struct __te_32r_mutex  TE_32R_Mutex_t;
  * 用户按需定义实例，必须清零 / User-defined instance, must be zeroed
  * 一队一主：一个队列只能绑定一个线程 / One queue per thread binding
  */
-typedef struct {
+#if TE_32R_USE_MSGQ
+struct __te_32r_queue {
     uint8_t buffer[TASK_MSG_QUEUE_SIZE][TASK_MSG_DATA_SIZE];
     uint8_t len[TASK_MSG_QUEUE_SIZE];
     uint8_t head;
     uint8_t tail;
     uint8_t count;
     void *bound_owner;   /**< 已绑定的线程 / Bound thread */
-} TE_32R_Queue_t;
+};
+#endif /* TE_32R_USE_MSGQ */
 
 /**
  * @brief 计数信号量 / Counting semaphore
@@ -139,11 +145,13 @@ typedef struct {
  * count: 当前可用信号数 / Current available count
  * wait:  等待链，按 prio 降序 / Wait list, descending by prio
  */
-typedef struct {
+#if TE_32R_USE_SEM
+struct __te_32r_sem {
     uint16_t count;                  /**< 当前计数值 / Current count */
     uint16_t _pad;                   /**< 对齐填充 / Alignment padding */
     te_32r_list_t wait;              /**< 等待链 / Wait list (descending prio) */
-} TE_32R_Sem_t;
+};
+#endif /* TE_32R_USE_SEM */
 
 /**
  * @brief 互斥锁（带优先级继承）/ Mutex with priority inheritance
@@ -154,6 +162,7 @@ typedef struct {
  * 优先级继承：高优先级等待者阻塞时，持有者 boost_prio 临时提升
  * / Priority inheritance: owner's boost_prio is raised when a higher-prio waiter blocks
  */
+#if TE_32R_USE_MUTEX
 struct __te_32r_mutex {
     TE_32R_Thread_t *owner;          /**< 当前持有者；NULL = 未锁定 / Current owner; NULL = unlocked */
     uint8_t          owner_orig_prio;/**< 持有者获取锁时的生效优先级 / Owner's boost_prio at lock time */
@@ -161,6 +170,7 @@ struct __te_32r_mutex {
     te_32r_list_t    wait;           /**< 等待链 / Wait list (descending prio) */
     struct __te_32r_mutex *next_held;/**< 持有者单链 / Held-mutex chain for same owner */
 };
+#endif /* TE_32R_USE_MUTEX */
 
 /**
  * @brief 事件标志组 / Event flag group
@@ -171,10 +181,11 @@ struct __te_32r_mutex {
  * flags: 32 位标志位 / 32-bit flag bits
  * wait:  等待链，按 prio 降序 / Wait list, descending by prio
  */
-typedef struct {
+#if TE_32R_USE_EVENT
+struct __te_32r_event {
     uint32_t flags;                  /**< 当前标志位 / Current flags */
     te_32r_list_t wait;              /**< 等待链 / Wait list (descending prio) */
-} TE_32R_Event_t;
+};
 
 /** @name 事件标志组等待模式 / Event wait modes */
 /** @{ */
@@ -182,6 +193,7 @@ typedef struct {
 #define TE_32R_EVENT_OR        0x02u   /**< 任一指定位置 1 就唤醒 / Any bit set */
 #define TE_32R_EVENT_CLEAR     0x04u   /**< 唤醒后自动清除匹配的位 / Auto-clear matching bits on wake */
 /** @} */
+#endif /* TE_32R_USE_EVENT */
 
 /**
  * @brief 软件定时器 / Software timer
@@ -192,7 +204,7 @@ typedef struct {
  * 回调在 ISR 上下文执行，必须 ISR-safe / Callback runs in ISR context, must be ISR-safe
  * period=0 为单次，period>0 为周期 / period=0: one-shot; period>0: periodic
  */
-typedef struct __te_32r_timer TE_32R_Timer_t;
+#if TE_32R_USE_TIMER
 struct __te_32r_timer {
     void (*callback)(void *arg);     /**< 回调函数（ISR 上下文）/ Callback (ISR context) */
     void *arg;                       /**< 回调参数 / Callback argument */
@@ -201,6 +213,7 @@ struct __te_32r_timer {
     uint8_t active;                  /**< 活跃标志 / Active flag */
     TE_32R_Timer_t *next;            /**< 定时器单链 / Timer list (ascending expire) */
 };
+#endif /* TE_32R_USE_TIMER */
 
 /**
  * @brief 线程配置结构体 / Thread configuration
@@ -212,7 +225,9 @@ typedef struct {
     uint32_t *stack;                  /**< 栈基址 / Stack base address */
     uint16_t stack_words;             /**< 栈大小（字）/ Stack size in words */
     uint8_t prio;                     /**< 优先级 1~PRIO_LEVELS-1 / Priority */
+#if TE_32R_USE_MSGQ
     TE_32R_Queue_t *queue;            /**< 绑定邮箱；NULL = 无 / Bound queue; NULL = none */
+#endif
 } TE_32R_Config_t;
 
 /**
@@ -295,6 +310,7 @@ typedef struct {
      */
     uint8_t (*count)(void);
 
+#if TE_32R_USE_MSGQ
     /**
      * @brief 发消息到目标线程的绑定队列 / Send message to target's bound queue
      * @param target  目标线程 / Target thread
@@ -325,8 +341,10 @@ typedef struct {
      */
     TE_32R_state_t (*queue_receive_to)(void *data, uint16_t *len,
                                        uint32_t ticks);
+#endif /* TE_32R_USE_MSGQ */
 
     /* ---- 信号量 / Semaphore ---- */
+#if TE_32R_USE_SEM
 
     /**
      * @brief 初始化信号量 / Initialize semaphore
@@ -359,8 +377,10 @@ typedef struct {
      * @note 任何上下文可调（含 ISR）/ Any context including ISR
      */
     TE_32R_state_t (*sem_post)(TE_32R_Sem_t *sem);
+#endif /* TE_32R_USE_SEM */
 
     /* ---- 互斥锁 / Mutex ---- */
+#if TE_32R_USE_MUTEX
 
     /**
      * @brief 初始化互斥锁 / Initialize mutex
@@ -393,8 +413,10 @@ typedef struct {
      * @note 仅持有者线程可调 / Only the owning thread may call
      */
     TE_32R_state_t (*mutex_unlock)(TE_32R_Mutex_t *mutex);
+#endif /* TE_32R_USE_MUTEX */
 
     /* ---- 事件标志组 / Event flags ---- */
+#if TE_32R_USE_EVENT
 
     /**
      * @brief 初始化事件标志组 / Initialize event flag group
@@ -441,8 +463,10 @@ typedef struct {
      * @note 任何上下文可调 / Any context
      */
     uint32_t (*event_clear)(TE_32R_Event_t *evt, uint32_t bits);
+#endif /* TE_32R_USE_EVENT */
 
     /* ---- 软件定时器 / Software timer ---- */
+#if TE_32R_USE_TIMER
 
     /**
      * @brief 初始化软件定时器 / Initialize software timer
@@ -476,8 +500,10 @@ typedef struct {
      * @return OK / ERR_PARAM
      */
     TE_32R_state_t (*timer_reset)(TE_32R_Timer_t *timer);
+#endif /* TE_32R_USE_TIMER */
 
     /* ---- 线程通知 / Thread notification ---- */
+#if TE_32R_USE_NOTIFY
 
     /**
      * @brief 向目标线程发送通知 / Send notification to target thread
@@ -504,6 +530,7 @@ typedef struct {
      * @note 仅线程上下文 / Thread context only
      */
     TE_32R_state_t (*notify_wait_to)(uint32_t *value, uint32_t ticks);
+#endif /* TE_32R_USE_NOTIFY */
 } TE_32R_API_t;
 
 /* ======================================================================

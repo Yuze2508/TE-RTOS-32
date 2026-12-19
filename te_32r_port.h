@@ -77,9 +77,11 @@ uint32_t port_clz(uint32_t v);
 
 /**
  * @brief 读进程栈指针 / Read process stack pointer
- * @note _start 里用来记录主上下文的 SP / Used in _start to record main context SP
+ * @note 双栈后端私有，机制层不得调用 / Private to dual-stack backends; mechanism must not call
  */
-uint32_t port_get_psp(void);
+#if PORT_HAS_DUAL_STACK
+uintptr_t port_get_psp(void);
+#endif
 
 /**
  * @brief 搭初始栈帧 / Build initial stack frame
@@ -87,18 +89,22 @@ uint32_t port_get_psp(void);
  * @param trap   兜底返回地址 / Trap return address
  * @param stack  栈基址 / Stack base
  * @param words  栈大小（字）/ Stack size in words
- * @return 初始 SP（已 8 字节对齐）/ Initial SP (8-byte aligned)
+ * @return 初始 SP（已按 PORT_STACK_ALIGN_BYTES 对齐）/ Initial SP (aligned to PORT_STACK_ALIGN_BYTES)
  */
-uint32_t port_thread_stack_init(void (*entry)(void), void (*trap)(void),
-                                uint32_t *stack, uint16_t words);
+uintptr_t port_thread_stack_init(void (*entry)(void), void (*trap)(void),
+                                 uint32_t *stack, uint16_t words);
 
 /**
  * @brief 上下文迁移 / Context migration
  * @param isr_top  中断栈顶地址 / ISR stack top address
  *
  * 把 PSP 从主上下文切到中断专用栈 / Switch PSP from main context to ISR stack
+ * @note 双栈后端私有，仅由 port_context_bootstrap 调用
+ *       / Private to dual-stack backends; called only from port_context_bootstrap
  */
-void te_32r_ctx_migrate(uint32_t isr_top);
+#if PORT_HAS_DUAL_STACK
+void te_32r_ctx_migrate(uintptr_t isr_top);
+#endif
 
 /* ======================================================================
  * th_current / th_main_sp — 映射到 psc 字段 / Mapped to psc fields
@@ -121,19 +127,58 @@ extern void _stack_fault(void *tcb, uint32_t site);
 /* ======================================================================
  * 临界区 / Critical section
  * ======================================================================
- * ENTER 在当前作用域声明 __te_32r_primask / ENTER declares __te_32r_primask in current scope
- * 同一函数多处临界区时，每处必须各套块作用域 { } 隔离
- * / Multiple critical sections in one function must each be in separate { } blocks
- * 嵌套临界区安全（保存/恢复式）/ Nested critical sections are safe (save/restore)
+ * 三段式 / Three-part form:
+ *   TE_32R_CRITICAL_VAR;     声明状态变量 / declare the state variable
+ *   TE_32R_ENTER_CRITICAL(); 保存并关中断 / save and disable IRQ
+ *   TE_32R_EXIT_CRITICAL();  恢复 / restore
+ *
+ * @note 变量声明与关中断分离，多处临界区互不冲突，不惧 if 单语句体与 switch 跳转
+ *       / Declaration split from entry: sites don't collide, safe in single-statement
+ *         if bodies and switch jumps
+ *       嵌套临界区安全（保存/恢复式）/ Nested critical sections are safe (save/restore)
  */
-#define TE_32R_ENTER_CRITICAL() uint32_t __te_32r_primask = port_critical_enter()
-#define TE_32R_EXIT_CRITICAL()  port_critical_exit(__te_32r_primask)
+#define TE_32R_CRITICAL_VAR      uint32_t __te_32r_primask
+#define TE_32R_ENTER_CRITICAL()  __te_32r_primask = port_critical_enter()
+#define TE_32R_EXIT_CRITICAL()   port_critical_exit(__te_32r_primask)
 
 /* ======================================================================
  * 栈 / Stack
  * ====================================================================== */
 
-/** @brief 中断专用栈 / ISR stack */
+/**
+ * @brief 中断专用栈 / ISR stack
+ *
+ * 只有提供独立中断栈的后端才存在；无专用栈的后端不声明此数组
+ * / Exists only on backends with a dedicated ISR stack; backends without
+ *   one do not declare this array
+ */
+#if PORT_HAS_DUAL_STACK
 extern uint32_t te_32r_isr_stack[TE_32R_ISR_STACK_WORDS];
+#endif
+
+/* ======================================================================
+ * 启动引导 / Context bootstrap
+ * ======================================================================
+ * 机制层按 VAR → APPLY 两段式调用（与本文件临界区的 VAR → ENTER → EXIT 同构）
+ * / The mechanism layer calls VAR → APPLY (same shape as the VAR → ENTER → EXIT idiom above)
+ * 具体做什么由后端决定；单栈后端两段都展开为空，机制层无需任何条件编译
+ * / The body belongs to the backend; both expand to nothing on single-stack backends,
+ *   so the mechanism layer needs no conditionals
+ */
+#if PORT_HAS_DUAL_STACK
+/** @brief 引导所需的局部变量 / Locals required by the bootstrap */
+#define PORT_CONTEXT_BOOTSTRAP_VAR \
+    uintptr_t te_32r_boot_top = (uintptr_t)&te_32r_isr_stack[TE_32R_ISR_STACK_WORDS]
+
+/** @brief 执行引导：主上下文迁到进程栈 + 记录主上下文 SP / Apply: move main context to process stack + record main SP
+ *  @note 用逗号表达式而非 do{}while(0)，避免多出复合语句的代码
+ *        / Comma expression instead of do{}while(0) to avoid compound-statement overhead */
+#define PORT_CONTEXT_BOOTSTRAP_APPLY() \
+    (te_32r_ctx_migrate(te_32r_boot_top), \
+     te_32r_psc.main_sp = port_get_psp())
+#else
+#define PORT_CONTEXT_BOOTSTRAP_VAR
+#define PORT_CONTEXT_BOOTSTRAP_APPLY()   ((void)0)
+#endif
 
 #endif /* __TE_32R_PORT_H__ */

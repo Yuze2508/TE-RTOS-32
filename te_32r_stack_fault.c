@@ -43,7 +43,10 @@ PORT_WEAK void te_32r_stack_fault_hook(void) { }
  *
  * 在临界区外调用 / Called outside critical section
  * @return 1 通过 / pass, 0 溢出 / overflow
+ * @note 无中断专用栈的后端没有 L3 可言，此处退化为恒通过
+ *       / Backends without a dedicated ISR stack have no L3; degrade to always-pass
  */
+#if (TE_32R_GUARD_LEVEL >= 3u) && PORT_HAS_DUAL_STACK
 uint8_t te_32r_check_isr_guard(void)
 {
     uint8_t gi;
@@ -54,6 +57,12 @@ uint8_t te_32r_check_isr_guard(void)
     }
     return 1u;
 }
+#elif TE_32R_GUARD_LEVEL >= 3u
+uint8_t te_32r_check_isr_guard(void)
+{
+    return 1u;
+}
+#endif /* TE_32R_GUARD_LEVEL >= 3 */
 
 /**
  * @brief L2：线程栈金丝校验 / L2: Thread stack canary check
@@ -62,6 +71,7 @@ uint8_t te_32r_check_isr_guard(void)
  * @param t  线程 TCB / Thread TCB
  * @return 1 通过 / pass, 0 溢出 / overflow
  */
+#if TE_32R_GUARD_LEVEL >= 2u
 uint8_t te_32r_check_thread_guard(TE_32R_Thread_t *t)
 {
     uint8_t gi;
@@ -72,25 +82,41 @@ uint8_t te_32r_check_thread_guard(TE_32R_Thread_t *t)
     }
     return 1u;
 }
+#endif /* TE_32R_GUARD_LEVEL >= 2 */
 
 /**
  * @brief 线程栈金丝刷漆 + 水位法底漆 / Paint canary + watermark on thread stack
  *
  * 栈底 TE_32R_GUARD_WORDS 字刷金丝魔数，其余刷水位法底漆
  * / Bottom TE_32R_GUARD_WORDS words get canary magic; rest get watermark magic
+ * @note 金丝部分仅 L2/L3 需要；水位部分仅 TE_32R_USE_STACK_WATER 需要
+ *       / Canary part only for L2/L3; watermark part only for TE_32R_USE_STACK_WATER
  */
+#if (TE_32R_GUARD_LEVEL >= 2u) || (TE_32R_USE_STACK_WATER)
 void te_32r_paint_guard(uint32_t *stack, uint16_t words)
 {
-    uint16_t i;
-    for (i = 0u; i < TE_32R_GUARD_WORDS; i++) {
+    uint16_t i = 0u;
+#if TE_32R_GUARD_LEVEL >= 2u
+    for (; i < TE_32R_GUARD_WORDS; i++) {
         stack[i] = TE_32R_GUARD_MAGIC;
     }
+#else
+    i = TE_32R_GUARD_WORDS;
+#endif
+#if TE_32R_USE_STACK_WATER
     for (; i < words; i++) {
         stack[i] = TE_32R_WATER_MAGIC;
     }
+#else
+    (void)words;
+#endif
 }
+#endif /* L2/L3 或水位法 / L2/L3 or watermark */
 
-/** @brief ISR 栈金丝刷入 / Paint canary on ISR stack */
+/** @brief ISR 栈金丝刷入 / Paint canary on ISR stack
+ *  @note 无中断专用栈的后端没有可刷的栈，此处退化为空实现
+ *        / Backends without a dedicated ISR stack have nothing to paint; degrade to no-op */
+#if (TE_32R_GUARD_LEVEL >= 3u) && PORT_HAS_DUAL_STACK
 void te_32r_paint_isr_guard(void)
 {
     uint8_t gi;
@@ -98,3 +124,8 @@ void te_32r_paint_isr_guard(void)
         te_32r_isr_stack[gi] = TE_32R_GUARD_MAGIC;
     }
 }
+#elif TE_32R_GUARD_LEVEL >= 3u
+void te_32r_paint_isr_guard(void)
+{
+}
+#endif /* TE_32R_GUARD_LEVEL >= 3 */
